@@ -1,13 +1,15 @@
 /* SDL3 demo. R restarts, F hides the frame
- * rate, Esc quits.
+ * rate, Esc quits. Up and down change the speed, space pauses.
  *   1  checker bands warped by two fixed vortices
  *   2  particles pushed through the same field
  *   3  live flow: two jets, plus mouse dragging
  *   4  a pool seen from above; drag to stir it
  *   5  a plate pushed through still water, shedding a vortex pair
  *   6  a whirlpool into a sloping pipe; drag to orbit, wheel to zoom, V looks
- *      from above, C hides the inside of the pipe (needs a GPU)
+ *      from above, C hides the inside of the pipe, U views from under water, T
+ *      takes a ride down it (needs a GPU)
  *   7  foam streaming between rocks
+ *   8  a lauburu, taken up by four vortices
  * 1 and 2 follow the "Visualization" animations in the tutorial. */
 #define _POSIX_C_SOURCE 200809L   /* setenv, execv */
 #include <stdlib.h>
@@ -19,6 +21,7 @@
 #include "dye_gpu.h"
 #include "fluid2d.h"
 #include "foam.h"
+#include "lauburu.h"
 #include "water.h"
 #include "water_gpu.h"
 #include "whirlpool.h"
@@ -26,7 +29,8 @@
 enum { W = 320, H = 180, DYE = 4, ITERATIONS = 4 };
 
 enum scene { SCENE_CHECKER, SCENE_PARTICLES, SCENE_JETS, SCENE_POOL, SCENE_PLATE,
-             SCENE_WHIRLPOOL, SCENE_FOAM };
+             SCENE_WHIRLPOOL, SCENE_FOAM,
+             SCENE_LAUBURU };
 
 /* The plate scene has its own grid: a height of 192 halves cleanly for the
  * multigrid, which keeps the two vortices mirror images. It is squeezed very
@@ -378,6 +382,9 @@ static void reset_dye(struct dye_gpu *const gpu, const struct fluid2d *const f,
     dye_gpu_set_velocity(gpu, f);
 }
 
+static unsigned char lauburu_memory[24 * MIB];
+static struct arena lauburu_arena = { lauburu_memory, sizeof lauburu_memory, 0 };
+
 static unsigned char foam_memory[8 * MIB];
 static struct arena foam_arena = { foam_memory, sizeof foam_memory, 0 };
 
@@ -464,6 +471,7 @@ int main(const int argc, char **const argv)
     struct water_fields pool_fields = { 0 }, plate_fields = { 0 };
     static struct plate plate;
     static struct foam foam;
+    static struct lauburu lauburu;
     struct whirlpool whirl = { 0 };
     struct camera camera = { -0.5f, 0.75f, 140.0f };
     enum scene scene = SCENE_CHECKER;
@@ -472,6 +480,10 @@ int main(const int argc, char **const argv)
     bool show_meter = true;
     bool top_down = false;        /* the whirlpool seen from straight above */
     bool see_through = true;      /* the whirlpool's pipe */
+    float ride_since = -1;        /* when the whirlpool ride began; < 0 is off */
+    float speed = 1;              /* of time: a quarter to four times */
+    float clock = 0;              /* seconds of that time */
+    bool paused = false;
     int status = 1;
 
     if (!SDL_Init(SDL_INIT_VIDEO) ||
@@ -495,7 +507,7 @@ int main(const int argc, char **const argv)
     }
     twin_vortices(&rest);
     SDL_SetRenderVSync(ren, 1);
-    if (!foam_init(&foam, ren)) {
+    if (!foam_init(&foam, ren) || !lauburu_init(&lauburu, ren)) {
         SDL_Log("SDL: %s", SDL_GetError());
         status = 1;
         goto done;
@@ -532,7 +544,8 @@ int main(const int argc, char **const argv)
     while (running) {
         const Uint64 start = SDL_GetTicksNS();
         /* After a stall, slow down rather than leap ahead. */
-        const float dt = SDL_min((start - last) / 1e9f, 0.05f);
+        const float dt = paused ? 0 : speed * SDL_min((start - last) / 1e9f, 0.05f);
+        clock += dt;
         last = start;
         SDL_Event e;
 
@@ -551,6 +564,16 @@ int main(const int argc, char **const argv)
                 case SDLK_ESCAPE: running = false;          break;
                 case SDLK_F:      show_meter = !show_meter; break;
                 case SDLK_V:      top_down = !top_down;     break;
+                case SDLK_T:      ride_since = ride_since < 0 ? clock : -1; break;
+                case SDLK_UP:     speed = SDL_min(2 * speed, 4.0f);   break;
+                case SDLK_DOWN:   speed = SDL_max(speed / 2, 0.25f);  break;
+                case SDLK_SPACE:  paused = !paused;                   break;
+                case SDLK_U:                          /* side on, submerged */
+                    camera = camera.pitch < 0.1f
+                             ? (struct camera){ -0.5f, 0.75f, 140.0f }
+                             : (struct camera){ 0.25f, -0.05f, 140.0f };
+                    top_down = false;
+                    break;
                 case SDLK_C:      see_through = !see_through; break;
                 case SDLK_1:      next = SCENE_CHECKER;     break;
                 case SDLK_2:      next = SCENE_PARTICLES;   break;
@@ -559,6 +582,7 @@ int main(const int argc, char **const argv)
                 case SDLK_5:      next = SCENE_PLATE;       break;
                 case SDLK_6:      next = SCENE_WHIRLPOOL;   break;
                 case SDLK_7:      next = SCENE_FOAM;        break;
+                case SDLK_8:      next = SCENE_LAUBURU;     break;
                 }
 
                 if (next != scene || e.key.key == SDLK_R) {
@@ -571,6 +595,13 @@ int main(const int argc, char **const argv)
                     }
                     if (gdye)
                         reset_dye(gdye, &f, scene);
+                    if (scene == SCENE_LAUBURU) {
+                        lauburu_arena.used = 0;
+                        if (lauburu_reset(&lauburu, &lauburu_arena) != 0) {
+                            status = 1;
+                            goto done;
+                        }
+                    }
                     if (scene == SCENE_FOAM) {
                         foam_arena.used = 0;
                         if (foam_reset(&foam, &foam_arena) != 0) {
@@ -591,7 +622,7 @@ int main(const int argc, char **const argv)
                 if (scene == SCENE_WHIRLPOOL && !top_down && (e.motion.state & SDL_BUTTON_LMASK)) {
                     camera.yaw += 0.005f * e.motion.xrel;
                     camera.pitch = SDL_clamp(camera.pitch + 0.005f * e.motion.yrel,
-                                             0.1f, 1.5f);
+                                             -0.25f, 1.5f);
                 }
                 if ((scene == SCENE_JETS || scene == SCENE_POOL) &&
                     (e.motion.state & SDL_BUTTON_LMASK)) {
@@ -620,6 +651,9 @@ int main(const int argc, char **const argv)
             ticked = true;
             switch (scene) {
             case SCENE_WHIRLPOOL:       /* drawn from the time alone */
+                break;
+            case SCENE_LAUBURU:
+                lauburu_step(&lauburu, tick_dt);
                 break;
             case SCENE_FOAM:
                 foam_step(&foam, tick_dt);
@@ -671,7 +705,11 @@ int main(const int argc, char **const argv)
             whirlpool_draw(&whirl,
                            top_down ? (struct camera){ 0, SDL_PI_F / 2, camera.distance }
                                     : camera,
-                           (float)W / H, SDL_GetTicksNS() / 1e9f, see_through);
+                           (float)W / H, clock, see_through,
+                           ride_since < 0 ? -1.0f : clock - ride_since);
+            break;
+        case SCENE_LAUBURU:
+            lauburu_draw(&lauburu, ren);
             break;
         case SCENE_FOAM:
             foam_draw(&foam, ren, DYE);
@@ -710,6 +748,15 @@ int main(const int argc, char **const argv)
         }
         }
         draw_meter(ren, &meter, SDL_GetTicksNS() - start, show_meter);
+        if (paused || speed != 1) {
+            SDL_SetRenderDrawColor(ren, 255, 140, 0, 255);
+            SDL_SetRenderScale(ren, 2, 2);
+            if (paused)
+                SDL_RenderDebugText(ren, 8, 24, "paused");
+            else
+                SDL_RenderDebugTextFormat(ren, 8, 24, "speed %gx", speed);
+            SDL_SetRenderScale(ren, 1, 1);
+        }
         SDL_RenderPresent(ren);
 
         /* Cap the rate in case vsync is off or the display is faster. */
@@ -724,6 +771,7 @@ done:
     water_gpu_quit(&gpu);
     dye_gpu_quit(&dye);
     foam_quit(&foam);
+    lauburu_quit(&lauburu);
     whirlpool_quit(&whirl);
     SDL_DestroyTexture(tex);
     SDL_DestroyRenderer(ren);

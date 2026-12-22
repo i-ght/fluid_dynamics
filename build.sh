@@ -5,5 +5,5 @@ glslc -O -mfmt=num src/water.frag -o bin/water.frag.inc
 glslc -O -mfmt=num src/dye.frag -o bin/dye.frag.inc
 glslc -O -mfmt=num src/show.frag -o bin/show.frag.inc
 glslc -O -mfmt=num src/whirlpool.frag -o bin/whirlpool.frag.inc
-gcc -std=c17 -O3 -march=native -ffast-math -fopenmp -Wall -Wextra src/code.c src/fluid2d.c src/water.c src/water_gpu.c src/dye_gpu.c src/foam.c src/whirlpool.c -Ibin -o bin/fluid_dynamics \
+gcc -std=c17 -O3 -march=native -ffast-math -fopenmp -Wall -Wextra src/code.c src/fluid2d.c src/water.c src/water_gpu.c src/dye_gpu.c src/foam.c src/lauburu.c src/whirlpool.c -Ibin -o bin/fluid_dynamics \
     $(pkg-config --cflags --libs sdl3) -lm

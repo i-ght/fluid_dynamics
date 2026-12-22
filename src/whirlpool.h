@@ -22,8 +22,11 @@ struct whirlpool {
 bool whirlpool_init(struct whirlpool *const w, SDL_Renderer *const ren);
 void whirlpool_quit(struct whirlpool *const w);
 
-/* `time` in seconds. `see_through` shows the core inside the pipe. */
+/* `time` in seconds. `see_through` shows the core inside the pipe. A `ride` of
+ * zero or more seconds takes the view from someone being swallowed, in place of
+ * `camera`; negative is no ride. */
 void whirlpool_draw(const struct whirlpool *const w, const struct camera camera,
-                    const float aspect, const float time, const bool see_through);
+                    const float aspect, const float time, const bool see_through,
+                    const float ride);
 
 #endif
