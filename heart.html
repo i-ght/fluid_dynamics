@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Heartbeat sea</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #060910;
+               font: 13px/1.4 system-ui, sans-serif; color: #aac8d2; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+  #panel { position: fixed; left: 0; right: 0; bottom: 0; padding: 10px; background: #060910cc;
+           display: flex; flex-wrap: wrap; gap: 8px 18px; justify-content: center; align-items: center; }
+  label { display: flex; gap: 6px; align-items: center; }
+  input { width: 110px; accent-color: #00c8d0; }
+  output { min-width: 3.5em; }
+  button { background: #101a26; color: inherit; border: 1px solid #27485a;
+           border-radius: 6px; padding: 5px 11px; font: inherit; cursor: pointer; }
+  button[aria-pressed="true"] { background: #6a1426; border-color: #ff2d46; color: #fff; }
+</style>
+</head>
+<body>
+<canvas id="sea" aria-label="A sea pressed down and twisted like a heartbeat"></canvas>
+<div id="panel">
+  <label>Press <input id="press" type="range" min="0" max="3" step="0.25" value="1"><output></output></label>
+  <label>Twist <input id="twist" type="range" min="-3" max="3" step="0.25" value="1"><output></output></label>
+  <label>Beats/min <input id="bpm" type="range" min="20" max="150" step="10" value="60"><output></output></label>
+  <label>Speed <input id="speed" type="range" min="0.25" max="4" step="0.25" value="1"><output></output></label>
+  <button id="fold" aria-pressed="false">Heart (H)</button>
+  <button id="top" aria-pressed="false">From above (V)</button>
+  <button id="pause" aria-pressed="false">Pause (Space)</button>
+  <button id="reset">Reset (R)</button>
+</div>
+<script>
+"use strict";
+
+/* The sea is the same all round, so both waves (height, and displacement the
+ * way round) are solved along one radius. */
+const CELLS = 420, SPOKES = 96, RINGS = 44, ALONG = 200, AROUND = 240;
+const WAVE = 150, SEEN = 300;
+
+const height = new Float32Array(CELLS), rise = new Float32Array(CELLS);
+const round = new Float32Array(CELLS), turn = new Float32Array(CELLS);
+const lift = new Float32Array(CELLS), spin = new Float32Array(CELLS);
+let since = 0, fold = 0, folding = false, paused = false, topDown = false;
+const eye = { yaw: 0, pitch: 0.55, distance: 1 };
+const set = {};
+
+const squeeze = (t, from, length) => {
+  const u = (t - from) / length;
+  return u > 0 && u < 1 ? Math.sin(Math.PI * u) : 0;
+};
+const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+
+function step(dt) {
+  const parts = Math.max(1, Math.ceil(dt * WAVE / 0.4)), d = dt / parts;
+
+  for (let part = 0; part < parts; part++) {
+    since += d;
+    if (since >= 60 / set.bpm) since = 0;
+    /* Lub, then a lighter dub. */
+    const beat = squeeze(since, 0, 0.16) + 0.55 * squeeze(since, 0.26, 0.13);
+    const force = 0.5 * (set.press + Math.abs(set.twist));
+    fold = clamp(fold + d * (folding ? 0.8 * force * beat : -0.35), 0, 1);
+
+    for (let i = 0; i < CELLS; i++) {
+      const r = i + 0.5, a = i ? i - 1 : 0, b = i < CELLS - 1 ? i + 1 : i;
+      const inner = i ? round[a] : -round[0];
+      lift[i] = WAVE * WAVE * (height[b] - 2 * height[i] + height[a] +
+                (height[b] - height[a]) / (2 * r)) - 3 * height[i]
+                - 6500 * set.press * beat * Math.exp(-r * r / 700);
+      spin[i] = WAVE * WAVE * (round[b] - 2 * round[i] + inner +
+                (round[b] - inner) / (2 * r) - round[i] / (r * r)) - 3 * round[i]
+                + 6000 * set.twist * beat * (r / 30) * Math.exp(-r * r / 900);
+    }
+    for (let i = 0; i < CELLS; i++) {
+      /* Die away, and soak up at the far edge so nothing comes back. */
+      const far = Math.max(i - (CELLS - 80), 0) / 80;
+      const drag = 1 - (0.9 + 14 * far * far) * d;
+      rise[i] = (rise[i] + lift[i] * d) * drag;
+      turn[i] = (turn[i] + spin[i] * d) * drag;
+      height[i] += rise[i] * d;
+      round[i] += turn[i] * d;
+    }
+  }
+}
+
+const along = (field, r) => {
+  const x = clamp(r - 0.5, 0, CELLS - 1.001), i = x | 0;
+  return field[i] + (x - i) * (field[i + 1] - field[i]);
+};
+
+/* The outline of a heart about its upright axis: s goes from the point at the
+ * bottom (0), round the shoulder, to the notch at the top (1). */
+function outline(s) {
+  const t = Math.PI * (1 - s), a = Math.sin(t);
+  return [176 * a * Math.sqrt(Math.abs(a)),
+          11 * (13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) -
+                Math.cos(4 * t) + 2.5)];
+}
+
+const canvas = document.getElementById("sea"), g = canvas.getContext("2d");
+let view;
+
+function lineTo(n, x, y, z) {
+  const up = y * view.cos + z * view.sin;
+  const depth = view.distance + z * view.cos - y * view.sin;
+  const px = view.cx + view.focal * x / depth, py = view.cy - view.focal * up / depth;
+  if (n) g.lineTo(px, py); else g.moveTo(px, py);
+}
+
+/* The point of the sea that rests at radius r, angle a. */
+function point(n, r, a) {
+  const s = r / SEEN;
+  const angle = eye.yaw + a + along(round, r) * (4 + r / 18) / (r + 10) +
+                view.fold * 1.6 * Math.PI * set.twist * s;
+  const c = Math.cos(angle), q = Math.sin(angle);
+  const wave = along(height, r) * (1 + r / 70);
+  let [out, y] = outline(s);
+  out *= 1 + wave / 220;
+  y += 22 * q * Math.sin(Math.PI * s);
+  const flat = r + (out - r) * view.fold;
+  lineTo(n, flat * c, wave * (1 - view.fold) + y * view.fold, flat * q);
+}
+
+function draw() {
+  const scale = window.devicePixelRatio || 1;
+  const W = Math.round(canvas.clientWidth * scale), H = Math.round(canvas.clientHeight * scale);
+  if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+
+  const pitch = topDown ? Math.PI / 2 : eye.pitch;
+  const unit = Math.min(H, W * 0.8);       /* so that it fits a narrow window */
+  view = {
+    cx: W / 2, cy: H * (0.46 + 0.02 * Math.sin(pitch)),
+    focal: unit * (1.6 - 0.45 * Math.sin(pitch) ** 6),
+    sin: Math.sin(pitch), cos: Math.cos(pitch),
+    distance: 760 * eye.distance, fold: fold * fold * (3 - 2 * fold),
+  };
+
+  g.globalCompositeOperation = "source-over";
+  g.fillStyle = "#060910";
+  g.fillRect(0, 0, W, H);
+  g.globalCompositeOperation = "lighter";
+  g.lineWidth = scale;
+
+  for (let k = 1; k <= RINGS; k++) {
+    const r = SEEN * k / RINGS;
+    const stir = Math.abs(along(height, r)) * Math.sqrt(r);  /* the passing beat */
+    g.strokeStyle = `rgba(0,230,235,${Math.min(45 + 3 * stir, 255) / 255})`;
+    g.beginPath();
+    for (let n = 0; n <= AROUND; n++) point(n, r, 2 * Math.PI * n / AROUND);
+    g.stroke();
+  }
+
+  /* Threads leaning both ways into a weave; four straight red ones. */
+  for (let k = 0; k < SPOKES + 4; k++) {
+    const red = k >= SPOKES;
+    const a = 2 * Math.PI * (red ? (k - SPOKES) / 4 : k / SPOKES);
+    g.strokeStyle = red ? "#ff2d46" : "rgba(0,230,235,0.31)";
+    g.lineWidth = scale * (red ? 1.8 : 1);
+    g.beginPath();
+    for (let n = 0; n < ALONG; n++) {
+      const r = 2 + (SEEN - 2) * n / (ALONG - 1);
+      point(n, r, a + (red ? 0 : (k & 1 ? r : -r) * 0.004));
+    }
+    g.stroke();
+  }
+
+  /* The braid down the middle of the heart. */
+  if (view.fold > 0) {
+    const top = outline(1)[1], bottom = outline(0)[1];
+    g.lineWidth = scale;
+    g.strokeStyle = `rgba(120,220,255,${0.59 * view.fold * view.fold})`;
+    for (let k = 0; k < 6; k++) {
+      g.beginPath();
+      for (let n = 0; n < ALONG; n++) {
+        const u = n / (ALONG - 1), wide = 34 * Math.sqrt(Math.sin(Math.PI * u) + 1e-4);
+        const a = eye.yaw + 2 * Math.PI * k / 6 + 5 * u * (k & 1 ? 1 : -1);
+        lineTo(n, wide * Math.cos(a), top + (bottom - top) * u, wide * Math.sin(a));
+      }
+      g.stroke();
+    }
+  }
+}
+
+/* Controls. */
+const sliders = ["press", "twist", "bpm", "speed"].map(id => document.getElementById(id));
+const readSliders = () => sliders.forEach(s => {
+  set[s.id] = Number(s.value);
+  s.nextElementSibling.textContent = s.value + (s.id === "speed" ? "×" : "");
+});
+sliders.forEach(s => s.addEventListener("input", readSliders));
+readSliders();
+
+const button = id => document.getElementById(id);
+const actions = {
+  fold() {
+    folding = !folding;
+    eye.pitch = folding ? 0.15 : 0.55;   /* side on for the heart */
+    topDown = false;
+  },
+  top() { topDown = !topDown; },
+  pause() { paused = !paused; },
+  reset() {
+    [height, rise, round, turn].forEach(f => f.fill(0));
+    since = fold = 0;
+  },
+};
+function act(name) {
+  actions[name]();
+  button("fold").setAttribute("aria-pressed", folding);
+  button("top").setAttribute("aria-pressed", topDown);
+  button("pause").setAttribute("aria-pressed", paused);
+}
+Object.keys(actions).forEach(name => button(name).addEventListener("click", e => {
+  act(name);
+  e.target.blur();                         /* keep Space for pausing */
+}));
+
+const nudge = { q: ["press", 1], a: ["press", -1], w: ["twist", 1], s: ["twist", -1],
+                e: ["bpm", 1], d: ["bpm", -1], arrowup: ["speed", 1], arrowdown: ["speed", -1] };
+const keys = { h: "fold", v: "top", " ": "pause", r: "reset" };
+addEventListener("keydown", e => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = e.key.toLowerCase();
+  if (nudge[k]) {
+    const s = button(nudge[k][0]);
+    if (nudge[k][1] > 0) s.stepUp(); else s.stepDown();
+    readSliders();
+  } else if (keys[k]) {
+    act(keys[k]);
+  } else if (k === "x") {
+    sliders.forEach(s => { s.value = s.defaultValue; });
+    readSliders();
+  } else {
+    return;
+  }
+  e.preventDefault();
+});
+
+/* Drag to orbit; wheel or pinch to zoom. */
+const fingers = new Map();
+const spread = () => {
+  const [a, b] = [...fingers.values()];
+  return Math.hypot(a.x - b.x, a.y - b.y);
+};
+const zoom = by => { eye.distance = clamp(eye.distance * by, 0.5, 2.3); };
+
+canvas.addEventListener("pointerdown", e => {
+  if (e.pointerType === "mouse" && e.button !== 0) return;
+  canvas.setPointerCapture(e.pointerId);
+  fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+});
+canvas.addEventListener("pointermove", e => {
+  const at = fingers.get(e.pointerId);
+  if (!at) return;
+  const before = fingers.size === 2 ? spread() : 0;
+  const dx = e.clientX - at.x, dy = e.clientY - at.y;
+  at.x = e.clientX;
+  at.y = e.clientY;
+  if (before) {
+    zoom(before / Math.max(spread(), 1));
+  } else if (!topDown) {
+    eye.yaw += 0.005 * dx;
+    eye.pitch = clamp(eye.pitch + 0.005 * dy, 0.08, Math.PI / 2);
+  }
+});
+for (const type of ["pointerup", "pointercancel"])
+  canvas.addEventListener(type, e => fingers.delete(e.pointerId));
+canvas.addEventListener("wheel", e => {
+  e.preventDefault();
+  zoom(Math.exp(e.deltaY * 0.001));
+}, { passive: false });
+
+/* Fixed ticks of 1/60 s, whatever the display's rate. */
+let last = performance.now(), owed = 0;
+function frame(now) {
+  owed += paused ? 0 : set.speed * Math.min((now - last) / 1000, 0.05);
+  last = now;
+  for (; owed >= 0.9 / 60; owed -= 1 / 60) step(1 / 60);
+  draw();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

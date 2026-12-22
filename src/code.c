@@ -10,18 +10,23 @@
  *      takes a ride down it (needs a GPU)
  *   7  foam streaming between rocks
  *   8  a lauburu, taken up by four vortices
+ *   9  a sea pressed and twisted once a second; drag to orbit, wheel to zoom,
+ *      V looks from above; Q/A press harder or softer, W/S twist more or less,
+ *      E/D beat faster or slower, X restores the forces, H folds it
+ *      into a heart
  * 1 and 2 follow the "Visualization" animations in the tutorial. */
 #define _POSIX_C_SOURCE 200809L   /* setenv, execv */
 #include <stdlib.h>
 #include <unistd.h>
 
 #include <SDL3/SDL.h>
-#include <SDL3/SDL_main.h>
 
 #include "dye_gpu.h"
 #include "fluid2d.h"
 #include "foam.h"
+#include "heart.h"
 #include "lauburu.h"
+#include "sims.h"
 #include "water.h"
 #include "water_gpu.h"
 #include "whirlpool.h"
@@ -30,7 +35,7 @@ enum { W = 320, H = 180, DYE = 4, ITERATIONS = 4 };
 
 enum scene { SCENE_CHECKER, SCENE_PARTICLES, SCENE_JETS, SCENE_POOL, SCENE_PLATE,
              SCENE_WHIRLPOOL, SCENE_FOAM,
-             SCENE_LAUBURU };
+             SCENE_LAUBURU, SCENE_HEART };
 
 /* The plate scene has its own grid: a height of 192 halves cleanly for the
  * multigrid, which keeps the two vortices mirror images. It is squeezed very
@@ -454,9 +459,8 @@ static void tame_openmp(char **const argv)
     /* If that failed, carry on with the defaults. */
 }
 
-int main(const int argc, char **const argv)
+int demo_run(char **const argv)
 {
-    (void)argc;
     tame_openmp(argv);
 
     SDL_Window *win = NULL;
@@ -472,8 +476,11 @@ int main(const int argc, char **const argv)
     static struct plate plate;
     static struct foam foam;
     static struct lauburu lauburu;
+    static struct heart heart;
+    heart_defaults(&heart);
     struct whirlpool whirl = { 0 };
     struct camera camera = { -0.5f, 0.75f, 140.0f };
+    struct camera heart_eye = { 0, 0.55f, 140.0f };
     enum scene scene = SCENE_CHECKER;
     int tick = 0;                 /* counts 60 Hz simulation ticks */
     struct meter meter = { 0 };
@@ -563,6 +570,21 @@ int main(const int argc, char **const argv)
                 switch (e.key.key) {
                 case SDLK_ESCAPE: running = false;          break;
                 case SDLK_F:      show_meter = !show_meter; break;
+                case SDLK_Q: heart.press = SDL_min(heart.press + 0.25f, 3); break;
+                case SDLK_A: heart.press = SDL_max(heart.press - 0.25f, 0); break;
+                case SDLK_W: heart.twist = SDL_min(heart.twist + 0.25f, 3); break;
+                case SDLK_S: heart.twist = SDL_max(heart.twist - 0.25f, -3); break;
+                case SDLK_E: heart.bpm = SDL_min(heart.bpm + 10, 150);      break;
+                case SDLK_D: heart.bpm = SDL_max(heart.bpm - 10, 20);       break;
+                case SDLK_X: heart_defaults(&heart);                        break;
+                case SDLK_H:
+                    if (scene == SCENE_HEART) {
+                        heart.folding = !heart.folding;
+                        /* Side on to see the heart, down again on the sea. */
+                        heart_eye.pitch = heart.folding ? 0.15f : 0.55f;
+                        top_down = false;
+                    }
+                    break;
                 case SDLK_V:      top_down = !top_down;     break;
                 case SDLK_T:      ride_since = ride_since < 0 ? clock : -1; break;
                 case SDLK_UP:     speed = SDL_min(2 * speed, 4.0f);   break;
@@ -583,6 +605,7 @@ int main(const int argc, char **const argv)
                 case SDLK_6:      next = SCENE_WHIRLPOOL;   break;
                 case SDLK_7:      next = SCENE_FOAM;        break;
                 case SDLK_8:      next = SCENE_LAUBURU;     break;
+                case SDLK_9:      next = SCENE_HEART;       break;
                 }
 
                 if (next != scene || e.key.key == SDLK_R) {
@@ -595,6 +618,8 @@ int main(const int argc, char **const argv)
                     }
                     if (gdye)
                         reset_dye(gdye, &f, scene);
+                    if (scene == SCENE_HEART)
+                        heart_reset(&heart);
                     if (scene == SCENE_LAUBURU) {
                         lauburu_arena.used = 0;
                         if (lauburu_reset(&lauburu, &lauburu_arena) != 0) {
@@ -614,11 +639,22 @@ int main(const int argc, char **const argv)
             }
 
             case SDL_EVENT_MOUSE_WHEEL:
-                camera.distance = SDL_clamp(camera.distance - 8.0f * e.wheel.y,
-                                            70.0f, 320.0f);
+                {
+                    struct camera *const eye =
+                        scene == SCENE_HEART ? &heart_eye : &camera;
+                    eye->distance = SDL_clamp(eye->distance - 8.0f * e.wheel.y,
+                                              70.0f, 320.0f);
+                }
                 break;
 
             case SDL_EVENT_MOUSE_MOTION:
+                if (scene == SCENE_HEART && !top_down &&
+                    (e.motion.state & SDL_BUTTON_LMASK)) {
+                    heart_eye.yaw += 0.005f * e.motion.xrel;
+                    heart_eye.pitch = SDL_clamp(
+                        heart_eye.pitch + 0.005f * e.motion.yrel,
+                        0.08f, SDL_PI_F / 2);
+                }
                 if (scene == SCENE_WHIRLPOOL && !top_down && (e.motion.state & SDL_BUTTON_LMASK)) {
                     camera.yaw += 0.005f * e.motion.xrel;
                     camera.pitch = SDL_clamp(camera.pitch + 0.005f * e.motion.yrel,
@@ -651,6 +687,9 @@ int main(const int argc, char **const argv)
             ticked = true;
             switch (scene) {
             case SCENE_WHIRLPOOL:       /* drawn from the time alone */
+                break;
+            case SCENE_HEART:
+                heart_step(&heart, tick_dt);
                 break;
             case SCENE_LAUBURU:
                 lauburu_step(&lauburu, tick_dt);
@@ -708,6 +747,11 @@ int main(const int argc, char **const argv)
                            (float)W / H, clock, see_through,
                            ride_since < 0 ? -1.0f : clock - ride_since);
             break;
+        case SCENE_HEART:
+            heart_draw(&heart, ren, W * DYE, H * DYE, heart_eye.yaw,
+                       top_down ? SDL_PI_F / 2 : heart_eye.pitch,
+                       heart_eye.distance / 140.0f);
+            break;
         case SCENE_LAUBURU:
             lauburu_draw(&lauburu, ren);
             break;
@@ -748,6 +792,14 @@ int main(const int argc, char **const argv)
         }
         }
         draw_meter(ren, &meter, SDL_GetTicksNS() - start, show_meter);
+        if (scene == SCENE_HEART && show_meter) {
+            SDL_SetRenderDrawColor(ren, 170, 200, 210, 255);
+            SDL_SetRenderScale(ren, 2, 2);
+            SDL_RenderDebugTextFormat(ren, 8, H * DYE / 2 - 16,
+                "Q/A press %.2f   W/S twist %.2f   E/D %.0f bpm  X reset  H heart",
+                heart.press, heart.twist, heart.bpm);
+            SDL_SetRenderScale(ren, 1, 1);
+        }
         if (paused || speed != 1) {
             SDL_SetRenderDrawColor(ren, 255, 140, 0, 255);
             SDL_SetRenderScale(ren, 2, 2);
